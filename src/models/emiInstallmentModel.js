@@ -130,6 +130,7 @@ async function findTodayDue() {
 
       e.customer_id,
       e.scheme_id,
+      e.nominee_name AS nominee_name,
 
       c.name AS customer_name,
       c.phone AS customer_phone,
@@ -198,6 +199,7 @@ async function findOverdue() {
 
       e.customer_id,
       e.scheme_id,
+      e.nominee_name AS nominee_name,
 
       c.name AS customer_name,
       c.phone AS customer_phone,
@@ -241,6 +243,11 @@ async function findOverdue() {
       i.week_no ASC
     `
   );
+
+  console.log(
+  'LIVE OVERDUE NOMINEE:',
+  rows.filter(row => row.enrollment_id == 37)
+);
 
   return rows;
 }
@@ -311,7 +318,7 @@ async function recordPayment(
     const remaining =
       Math.max(
         installmentAmount -
-          existingPaid,
+        existingPaid,
         0
       );
 

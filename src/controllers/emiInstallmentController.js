@@ -216,29 +216,52 @@ async function listForEnrollment(req, res) {
 // Returns EMI installments due TODAY
 // ============================================================
 
+// async function todayDue(req, res) {
+//   try {
+//     const rows =
+//       await emiInstallmentModel.findTodayDue();
+
+//     return res.json({
+//       success: true,
+//       data: rows,
+//     });
+//   } catch (err) {
+//     console.error(
+//       'Today EMI due error:',
+//       err
+//     );
+
+//     return res.status(500).json({
+//       success: false,
+//       message:
+//         'Server error while fetching today EMI due',
+//     });
+//   }
+// }
 async function todayDue(req, res) {
   try {
-    const rows =
-      await emiInstallmentModel.findTodayDue();
+    console.log('========== EMI TODAY DUE CHECK ==========');
+    console.log('CONTROLLER FILE:', __filename);
+
+    const rows = await emiInstallmentModel.findTodayDue();
+
+    console.log('TOTAL ROWS:', rows.length);
+    console.log('FIRST ROW:', rows[0]);
+    console.log('NOMINEE:', rows[0]?.nominee_name);
 
     return res.json({
       success: true,
       data: rows,
     });
   } catch (err) {
-    console.error(
-      'Today EMI due error:',
-      err
-    );
+    console.error('Today EMI due error:', err);
 
     return res.status(500).json({
       success: false,
-      message:
-        'Server error while fetching today EMI due',
+      message: 'Server error while fetching today EMI due',
     });
   }
 }
-
 
 // ============================================================
 // GET /api/enrollments/collections/overdue
@@ -805,6 +828,112 @@ async function collect(req, res) {
 }
 
 
+
+// ============================================================
+// POST /api/enrollments/:enrollmentId/emis/bulk-collect
+//
+// Bulk collection for multiple installments
+// of the SAME enrollment.
+// ============================================================
+
+async function bulkCollect(req, res) {
+  try {
+    const enrollmentId = Number(req.params.enrollmentId);
+
+    const {
+      installmentIds,
+      paymentMode,
+      paidDate,
+    } = req.body;
+
+    console.log('========== EMI BULK COLLECTION ==========');
+    console.log('ENROLLMENT ID:', enrollmentId);
+    console.log('INSTALLMENT IDS:', installmentIds);
+    console.log('PAYMENT MODE:', paymentMode);
+    console.log('PAYMENT DATE:', paidDate);
+
+    // --------------------------------------------------------
+    // VALIDATE ENROLLMENT ID
+    // --------------------------------------------------------
+
+    if (
+      !Number.isInteger(enrollmentId) ||
+      enrollmentId <= 0
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid enrollment ID is required',
+      });
+    }
+
+    // --------------------------------------------------------
+    // VALIDATE INSTALLMENT IDS
+    // --------------------------------------------------------
+
+    if (
+      !Array.isArray(installmentIds) ||
+      installmentIds.length === 0
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Select at least one EMI installment',
+      });
+    }
+
+    // --------------------------------------------------------
+    // VALIDATE PAYMENT MODE
+    // --------------------------------------------------------
+
+    if (!['Cash', 'UPI'].includes(paymentMode)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payment mode must be Cash or UPI',
+      });
+    }
+
+    // --------------------------------------------------------
+    // RESOLVE PAYMENT DATE
+    // --------------------------------------------------------
+
+    const resolvedDate = paidDate || today();
+
+    // --------------------------------------------------------
+    // CREATE BULK PAYMENTS
+    // --------------------------------------------------------
+
+    const result = await emiPaymentModel.createBulkPayments({
+      enrollmentId,
+      installmentIds,
+      paymentMode,
+      paymentDate: resolvedDate,
+    });
+
+    console.log('BULK COLLECTION SUCCESS');
+    console.log('RECEIPT:', result.receiptNumber);
+    console.log('TOTAL:', result.totalAmount);
+
+    // --------------------------------------------------------
+    // RESPONSE
+    // --------------------------------------------------------
+
+    return res.status(200).json({
+      success: true,
+      message: 'EMI bulk collection completed successfully',
+      data: result,
+    });
+
+  } catch (err) {
+    console.error('EMI BULK COLLECTION ERROR:', err);
+
+    return res.status(400).json({
+      success: false,
+      message: err.message || 'Unable to complete EMI bulk collection',
+    });
+  }
+}
+
+
+
 // ============================================================
 // GET /api/emis/:id/payments
 //
@@ -1010,7 +1139,7 @@ module.exports = {
   // EMI Collections
   todayDue,
   overdue,
-
+ bulkCollect, // NEW
   // Existing payment APIs
   collect,
   paymentHistory,

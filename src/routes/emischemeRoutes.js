@@ -144,7 +144,15 @@ router.patch(
   '/emis/:id/collect',
   installmentController.collect
 );
+// ============================================================
+// BULK EMI COLLECTION
+// POST /api/enrollments/:enrollmentId/emis/bulk-collect
+// ============================================================
 
+router.post(
+  '/enrollments/:enrollmentId/emis/bulk-collect',
+  installmentController.bulkCollect
+);
 
 // ============================================================
 // EMI PAYMENT HISTORY

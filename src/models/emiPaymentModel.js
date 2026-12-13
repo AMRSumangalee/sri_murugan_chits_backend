@@ -662,25 +662,43 @@ async function createPayments({
 // GET PAYMENT HISTORY
 // ============================================================
 
-async function getPaymentHistory(
-  installmentId
-) {
-  const [rows] =
-    await pool.query(
-      `
+async function getPaymentHistory(installmentId) {
+  const [rows] = await pool.query(
+    `
+      SELECT
+        p.*,
+        a.username AS reversed_by_username,
+        g.receipt_total,
+        g.receipt_weeks,
+        g.receipt_modes
+      FROM emi_payment_transactions p
+      LEFT JOIN admins a
+        ON a.id = p.reversed_by
+      LEFT JOIN (
         SELECT
-          p.*,
-          a.username AS reversed_by_username
-        FROM emi_payment_transactions p
-        LEFT JOIN admins a
-          ON a.id = p.reversed_by
-        WHERE p.installment_id = ?
-        ORDER BY
-          p.payment_date DESC,
-          p.id DESC
-      `,
-      [installmentId]
-    );
+          t.enrollment_id,
+          t.receipt_number,
+          SUM(t.amount) AS receipt_total,
+          GROUP_CONCAT(
+            DISTINCT i.week_no ORDER BY i.week_no SEPARATOR ','
+          ) AS receipt_weeks,
+          GROUP_CONCAT(
+            CONCAT(t.payment_mode, ':', t.amount)
+            ORDER BY t.id SEPARATOR ','
+          ) AS receipt_modes
+        FROM emi_payment_transactions t
+        JOIN emi_installments i ON i.id = t.installment_id
+        WHERE t.status = 'Active'
+          AND t.receipt_number IS NOT NULL
+        GROUP BY t.enrollment_id, t.receipt_number
+      ) g
+        ON g.enrollment_id = p.enrollment_id
+       AND g.receipt_number = p.receipt_number
+      WHERE p.installment_id = ?
+      ORDER BY p.payment_date DESC, p.id DESC
+    `,
+    [installmentId]
+  );
 
   return rows;
 }
@@ -1101,6 +1119,287 @@ async function reversePayment({
 }
 
 
+
+// ============================================================
+// CREATE BULK EMI PAYMENTS
+//
+// Multiple installments - Same enrollment
+//
+// One receipt number for all selected installments.
+//
+// Example:
+// Week 1 -> ₹1000
+// Week 2 -> ₹1000
+// Week 3 -> ₹800 (remaining balance)
+//
+// All payment rows share one receipt number.
+// ============================================================
+
+async function createBulkPayments({
+  enrollmentId,
+  installmentIds,
+  paymentMode,
+  paymentDate,
+}) {
+  const connection = await pool.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    // --------------------------------------------------------
+    // VALIDATE ENROLLMENT ID
+    // --------------------------------------------------------
+
+    if (
+      !Number.isInteger(Number(enrollmentId)) ||
+      Number(enrollmentId) <= 0
+    ) {
+      throw new Error('Valid enrollment ID is required');
+    }
+
+    // --------------------------------------------------------
+    // VALIDATE INSTALLMENT IDS
+    // --------------------------------------------------------
+
+    if (
+      !Array.isArray(installmentIds) ||
+      installmentIds.length === 0
+    ) {
+      throw new Error('Select at least one EMI installment');
+    }
+
+    const ids = installmentIds.map(Number);
+
+    if (
+      ids.some(
+        id => !Number.isInteger(id) || id <= 0
+      )
+    ) {
+      throw new Error('Invalid installment ID');
+    }
+
+    if (new Set(ids).size !== ids.length) {
+      throw new Error('Duplicate installment IDs are not allowed');
+    }
+
+    // --------------------------------------------------------
+    // VALIDATE PAYMENT MODE
+    // --------------------------------------------------------
+
+    validatePaymentMode(paymentMode);
+
+    // --------------------------------------------------------
+    // LOCK ENROLLMENT
+    // --------------------------------------------------------
+
+    const [enrollmentRows] = await connection.query(
+      `
+        SELECT id, status
+        FROM enrollments
+        WHERE id = ?
+        FOR UPDATE
+      `,
+      [enrollmentId]
+    );
+
+    if (enrollmentRows.length === 0) {
+      throw new Error('Enrollment not found');
+    }
+
+    const enrollment = enrollmentRows[0];
+
+    if (
+      enrollment.status === 'Closed' ||
+      enrollment.status === 'Cancelled'
+    ) {
+      throw new Error(
+        `Cannot collect payment for a ${enrollment.status.toLowerCase()} enrollment`
+      );
+    }
+
+    // --------------------------------------------------------
+    // LOCK ALL SELECTED INSTALLMENTS
+    // --------------------------------------------------------
+
+    const placeholders = ids.map(() => '?').join(',');
+
+    const [installmentRows] = await connection.query(
+      `
+        SELECT
+          id,
+          enrollment_id,
+          amount,
+          paid_amount,
+          status
+        FROM emi_installments
+        WHERE enrollment_id = ?
+          AND id IN (${placeholders})
+        ORDER BY id
+        FOR UPDATE
+      `,
+      [enrollmentId, ...ids]
+    );
+
+    if (installmentRows.length !== ids.length) {
+      throw new Error(
+        'One or more selected installments were not found in this enrollment'
+      );
+    }
+
+    // --------------------------------------------------------
+    // PREPARE COLLECTIONS
+    // --------------------------------------------------------
+
+    const collections = [];
+
+    let totalAmount = 0;
+
+    for (const installment of installmentRows) {
+      const installmentAmount = Number(installment.amount || 0);
+      const paidAmount = Number(installment.paid_amount || 0);
+
+      const balance = Math.max(
+        Math.round((installmentAmount - paidAmount) * 100) / 100,
+        0
+      );
+
+      if (balance <= 0) {
+        throw new Error(
+          `Installment ${installment.id} is already fully paid`
+        );
+      }
+
+      collections.push({
+        installmentId: Number(installment.id),
+        amount: balance,
+      });
+
+      totalAmount += balance;
+    }
+
+    totalAmount = Math.round(totalAmount * 100) / 100;
+
+    if (totalAmount <= 0) {
+      throw new Error('No pending amount to collect');
+    }
+
+    // --------------------------------------------------------
+    // GENERATE ONE RECEIPT NUMBER
+    // --------------------------------------------------------
+
+    const receiptNumber = await getNextReceiptNumber(
+      connection,
+      paymentDate
+    );
+
+    // --------------------------------------------------------
+    // INSERT PAYMENT FOR EACH INSTALLMENT
+    // --------------------------------------------------------
+
+    const createdPayments = [];
+
+    for (const item of collections) {
+      const [paymentResult] = await connection.query(
+        `
+          INSERT INTO emi_payment_transactions
+          (
+            enrollment_id,
+            installment_id,
+            amount,
+            payment_mode,
+            payment_date,
+            receipt_number,
+            status
+          )
+          VALUES (?, ?, ?, ?, ?, ?, 'Active')
+        `,
+        [
+          enrollmentId,
+          item.installmentId,
+          item.amount,
+          paymentMode,
+          paymentDate,
+          receiptNumber,
+        ]
+      );
+
+      // Update installment balance
+      const installment = installmentRows.find(
+        row => Number(row.id) === item.installmentId
+      );
+
+      const oldPaid = Number(installment.paid_amount || 0);
+
+      const newPaid = Math.round(
+        (oldPaid + item.amount) * 100
+      ) / 100;
+
+      const newBalance = Math.max(
+        Math.round(
+          (Number(installment.amount) - newPaid) * 100
+        ) / 100,
+        0
+      );
+
+      const newStatus = newBalance <= 0 ? 'Paid' : 'Partial';
+
+      await connection.query(
+        `
+          UPDATE emi_installments
+          SET
+            paid_amount = ?,
+            paid_date = ?,
+            status = ?
+          WHERE id = ?
+        `,
+        [
+          newPaid,
+          paymentDate,
+          newStatus,
+          item.installmentId,
+        ]
+      );
+
+      createdPayments.push({
+        paymentId: paymentResult.insertId,
+        installmentId: item.installmentId,
+        amount: item.amount,
+        paymentMode,
+        paymentDate,
+        receiptNumber,
+        paidAmount: newPaid,
+        balance: newBalance,
+        status: newStatus,
+      });
+    }
+
+    // --------------------------------------------------------
+    // COMMIT
+    // --------------------------------------------------------
+
+    await connection.commit();
+
+    return {
+      enrollmentId: Number(enrollmentId),
+      receiptNumber,
+      paymentMode,
+      paymentDate,
+      totalInstallments: createdPayments.length,
+      totalAmount,
+      payments: createdPayments,
+    };
+
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+
+  } finally {
+    connection.release();
+  }
+}
+
+
+
 // ============================================================
 // EXPORT
 // ============================================================
@@ -1113,4 +1412,5 @@ module.exports = {
   getPaymentSummary,
   getEnrollmentPaymentSummary,
   reversePayment,
+   createBulkPayments,
 };
