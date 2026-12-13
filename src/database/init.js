@@ -23,6 +23,25 @@ async function initializeDatabase() {
       }
     }
 
+    console.log('========== DB DIAGNOSTIC ==========');
+
+    console.log('DB_HOST:', process.env.DB_HOST);
+    console.log('DB_PORT:', process.env.DB_PORT);
+    console.log('DB_USER:', process.env.DB_USER);
+    console.log('DB_NAME:', process.env.DB_NAME);
+
+    console.log(
+      'DB_PASSWORD_EXISTS:',
+      Boolean(process.env.DB_PASSWORD)
+    );
+
+    console.log(
+      'DB_PASSWORD_HAS_EDGE_SPACES:',
+      process.env.DB_PASSWORD !== process.env.DB_PASSWORD?.trim()
+    );
+
+    console.log('===================================');
+
     connection = await mysql.createConnection({
       host: process.env.DB_HOST,
       port: Number(process.env.DB_PORT || 3306),
