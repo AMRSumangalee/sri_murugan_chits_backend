@@ -1,3 +1,4 @@
+
 const pool = require('../config/db');
 
 // ============================================================
@@ -8,6 +9,34 @@ function toNumber(value) {
   const number = Number(value || 0);
   return Number.isFinite(number) ? number : 0;
 }
+
+// ============================================================
+// IST TODAY DATE RANGE (UTC DATABASE)
+// ============================================================
+
+// MySQL stores created_at in UTC.
+// IST = UTC + 05:30.
+//
+// IST day start converted to UTC:
+// TIMESTAMP(DATE(UTC_TIMESTAMP() + INTERVAL 330 MINUTE))
+// - INTERVAL 330 MINUTE
+
+const IST_TODAY_START = `
+  (
+    TIMESTAMP(
+      DATE(UTC_TIMESTAMP() + INTERVAL 330 MINUTE)
+    ) - INTERVAL 330 MINUTE
+  )
+`;
+
+const IST_TOMORROW_START = `
+  (
+    TIMESTAMP(
+      DATE(UTC_TIMESTAMP() + INTERVAL 330 MINUTE)
+    ) - INTERVAL 330 MINUTE
+    + INTERVAL 1 DAY
+  )
+`;
 
 // ============================================================
 // FORMAT PAYMENT MODE
@@ -204,8 +233,8 @@ async function getTodayCollections() {
     INNER JOIN customers c
       ON c.id = e.customer_id
 
-    WHERE t.created_at >= CURDATE()
-      AND t.created_at < CURDATE() + INTERVAL 1 DAY
+    WHERE t.created_at >= ${IST_TODAY_START}
+      AND t.created_at < ${IST_TOMORROW_START}
       AND t.status = 'Active'
 
     ORDER BY
@@ -239,8 +268,8 @@ async function getTodayCollections() {
     WHERE e.id IN (
       SELECT DISTINCT enrollment_id
       FROM diwali_payment_transactions
-      WHERE created_at >= CURDATE()
-        AND created_at < CURDATE() + INTERVAL 1 DAY
+      WHERE created_at >= ${IST_TODAY_START}
+        AND created_at < ${IST_TOMORROW_START}
         AND status = 'Active'
     )
 
@@ -342,8 +371,8 @@ async function getTodayCollections() {
     LEFT JOIN emi_schemes s
       ON s.id = e.scheme_id
 
-    WHERE p.created_at >= CURDATE()
-      AND p.created_at < CURDATE() + INTERVAL 1 DAY
+    WHERE p.created_at >= ${IST_TODAY_START}
+      AND p.created_at < ${IST_TOMORROW_START}
       AND p.status = 'Active'
 
     ORDER BY
@@ -377,8 +406,8 @@ async function getTodayCollections() {
     WHERE e.id IN (
       SELECT DISTINCT enrollment_id
       FROM emi_payment_transactions
-      WHERE created_at >= CURDATE()
-        AND created_at < CURDATE() + INTERVAL 1 DAY
+      WHERE created_at >= ${IST_TODAY_START}
+        AND created_at < ${IST_TOMORROW_START}
         AND status = 'Active'
     )
 
@@ -482,8 +511,8 @@ async function getTodayCollectionSummary() {
 
       FROM diwali_payment_transactions
 
-      WHERE created_at >= CURDATE()
-        AND created_at < CURDATE() + INTERVAL 1 DAY
+      WHERE created_at >= ${IST_TODAY_START}
+        AND created_at < ${IST_TOMORROW_START}
         AND status = 'Active'
 
       UNION ALL
@@ -495,8 +524,8 @@ async function getTodayCollectionSummary() {
 
       FROM emi_payment_transactions
 
-      WHERE created_at >= CURDATE()
-        AND created_at < CURDATE() + INTERVAL 1 DAY
+      WHERE created_at >= ${IST_TODAY_START}
+        AND created_at < ${IST_TOMORROW_START}
         AND status = 'Active'
 
     ) AS all_payments
