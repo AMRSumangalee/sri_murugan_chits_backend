@@ -147,23 +147,29 @@ function groupPayments(rows, type) {
 // PAYMENT TIME
 // ============================================================
 
+
 function formatPaymentTime(dateValue) {
   if (!dateValue) return '-';
 
-  const date = new Date(dateValue);
+  const raw = String(dateValue).trim().replace(' ', 'T');
+
+  // MySQL DATETIME/TIMESTAMP string without timezone is UTC
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+
+  const date = new Date(
+    hasTimezone ? raw : `${raw}Z`
+  );
 
   if (Number.isNaN(date.getTime())) return '-';
 
-  let hours = date.getHours();
-
-  const minutes = String(date.getMinutes()).padStart(2, '0');
-
-  const suffix = hours >= 12 ? 'PM' : 'AM';
-
-  hours = hours % 12 || 12;
-
-  return `${String(hours).padStart(2, '0')}:${minutes} ${suffix}`;
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(date);
 }
+
 
 // ============================================================
 // CALCULATE REMAINING BALANCE
